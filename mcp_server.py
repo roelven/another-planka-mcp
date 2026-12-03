@@ -4,6 +4,11 @@ Planka MCP Server
 
 Supports both stdio (for local Claude Code) and streamable-http (for remote access)
 transport modes, controlled by the MCP_TRANSPORT environment variable.
+
+Remote transport has NO application-level authentication: the public hostname
+(e.g. https://planka-mcp.yourdomain.com) is protected by Cloudflare Access at
+the tunnel edge. This mirrors the model used by other MCP servers in the
+homelab (e.g. hindsight.w22.io). The origin is intentionally plain HTTP.
 """
 import os
 import sys
@@ -26,9 +31,6 @@ from planka_mcp.models import (
     AddCardLabelInput, RemoveCardLabelInput, DeleteCardInput, DeleteTaskInput
 )
 from fastmcp import FastMCP
-from fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider
-from mcp.server.auth.settings import ClientRegistrationOptions
-from mcp.shared.auth import OAuthClientInformationFull
 
 
 @asynccontextmanager
@@ -41,22 +43,8 @@ async def server_lifespan(server: FastMCP):
         instances.api_client = PlankaAPIClient(base_url, token)
         instances.cache = PlankaCache()
 
-        # Pre-register the authorized OAuth client
-        if auth_provider is not None:
-            client_id = os.getenv("MCP_CLIENT_ID")
-            client_secret = os.getenv("MCP_CLIENT_SECRET")
-            if client_id and client_secret:
-                await auth_provider.register_client(OAuthClientInformationFull(
-                    client_id=client_id,
-                    client_secret=client_secret,
-                    client_name="Claude.ai",
-                    redirect_uris=["https://claude.ai/api/mcp/auth_callback"],
-                    scope="planka",
-                    token_endpoint_auth_method="client_secret_post",
-                ))
-                print(f"OAuth client pre-registered (id={client_id})", file=sys.stderr, flush=True)
-            else:
-                print("WARNING: MCP_CLIENT_ID/MCP_CLIENT_SECRET not set, OAuth will reject all clients", file=sys.stderr, flush=True)
+        # No application-level OAuth: remote access is authenticated at the
+        # edge by Cloudflare Access in front of the public hostname.
 
         print(f"Planka MCP Server initialized, connected to: {base_url}", file=sys.stderr, flush=True)
         yield {}
@@ -69,22 +57,11 @@ async def server_lifespan(server: FastMCP):
         print("Planka MCP Server shut down", file=sys.stderr, flush=True)
 
 
-# Configure OAuth authentication for remote (HTTP) transport
+# Transport for both launch paths
 transport = os.getenv("MCP_TRANSPORT", "stdio")
-auth_provider = None
-if transport == "streamable-http":
-    server_url = os.getenv("MCP_SERVER_URL")
-    if server_url:
-        auth_provider = InMemoryOAuthProvider(
-            base_url=server_url,
-            client_registration_options=ClientRegistrationOptions(
-                enabled=False,  # No open registration; client is pre-registered
-                valid_scopes=["planka"],
-            ),
-            required_scopes=["planka"],
-        )
 
-# Create FastMCP instance with dual transport support
+# Create FastMCP instance (no origin auth — Cloudflare Access protects the
+# public hostname at the edge)
 mcp = FastMCP(
     "planka_mcp",
     host="0.0.0.0",
@@ -92,7 +69,6 @@ mcp = FastMCP(
     stateless_http=True,
     streamable_http_path="/",
     lifespan=server_lifespan,
-    auth=auth_provider,
 )
 
 

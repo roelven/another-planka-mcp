@@ -11,3 +11,4 @@ __pycache__/
 GEMINI.md
 .coverage
 .claude/
+.pi/

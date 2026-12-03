@@ -115,56 +115,49 @@ PLANKA_PASSWORD=your-password
 
    **Note**: Updated to use `mcp_server.py` for better MCP protocol compatibility.
 
-### Remote Access (Claude.ai via HTTP + OAuth)
+### Remote Access (Claude.ai via Cloudflare Access)
 
-For remote access (e.g. Claude.ai through a Cloudflare Tunnel), the server supports streamable HTTP transport with OAuth 2.0 authentication. Only clients with valid credentials can connect.
+For remote access (e.g. Claude.ai through a Cloudflare Tunnel), the server runs
+streamable HTTP transport with **no application-level authentication**. Remote
+traffic is authenticated at the edge by a **Cloudflare Access** application in
+front of the public hostname — the same model used by the homelab's other MCP
+servers (e.g. `hindsight.w22.io`).
 
-#### 1. Generate OAuth client credentials
+How clients authenticate: an MCP client that receives the Cloudflare Access
+challenge fetches the edge-served protected-resource metadata
+(`/​.well-known/cloudflare-access-protected-resource/…`), which advertises
+Cloudflare's own OAuth authorization server (the Access team domain), and
+performs the browser login there. Access tokens are validated at the edge;
+calls only reach the origin through the tunnel once the policy passes.
 
-Generate a client ID and secret using Python:
+#### Server configuration
 
-```bash
-python -c "import secrets; print(f'MCP_CLIENT_ID={secrets.token_urlsafe(16)}'); print(f'MCP_CLIENT_SECRET={secrets.token_urlsafe(32)}')"
-```
-
-This outputs two values. Save them — you'll need them for both the server config and the Claude.ai connector.
-
-#### 2. Configure the server
-
-Add to your `.env`:
+In `.env` there is nothing beyond the transport and Planka credentials:
 ```
 MCP_TRANSPORT=streamable-http
-MCP_SERVER_URL=https://planka-mcp.yourdomain.com
-MCP_CLIENT_ID=<generated client ID>
-MCP_CLIENT_SECRET=<generated client secret>
+PLANKA_BASE_URL=https://planka.yourdomain.com
+PLANKA_API_TOKEN=<token>
 ```
 
-#### 3. Start the server
+#### Cloudflare configuration
 
-```bash
-python mcp_server.py
-```
+In the Zero Trust dashboard, create a self-hosted Access application for the
+MCP hostname (mirroring the app used for `hindsight.w22.io`: same team login
+policy). The tunnel ingress keeps a normal rule — e.g.
+`planka-mcp.yourdomain.com → http://localhost:8000` — Access sits in front of it.
 
-The server starts on `0.0.0.0:8000` by default. Expose via Cloudflare Tunnel (or similar) pointing to `localhost:8000`.
+#### Notes
 
-#### 4. Configure Claude.ai
-
-In the Claude.ai MCP connector settings:
-- **URL**: `https://planka-mcp.yourdomain.com`
-- **Client ID**: the `MCP_CLIENT_ID` value from step 1
-- **Client Secret**: the `MCP_CLIENT_SECRET` value from step 1
-
-Claude.ai will complete the OAuth authorization code flow and obtain a Bearer token automatically.
-
-#### Rotating credentials
-
-To rotate credentials, generate new values (step 1), update `.env` on the server, restart the container, and update the Claude.ai connector settings to match. Existing tokens are invalidated on restart.
-
-#### Limitations
-
-- **Single client**: The server supports one pre-registered OAuth client. This is sufficient for a single-user setup with one MCP connector (e.g. Claude.ai). Supporting multiple clients would require changes to the registration logic.
-- **In-memory tokens**: Tokens are stored in memory. Server restarts invalidate all tokens — Claude.ai will re-authenticate automatically.
-- **Auto-approved authorization**: The `/authorize` endpoint auto-approves requests for the registered client. Access control relies on the client credentials being secret. Keep `MCP_CLIENT_SECRET` confidential.
+- **No secrets to rotate**: the origin holds only the Planka API token; the
+  OAuth client ID/secret variables (`MCP_SERVER_URL`,
+  `MCP_CLIENT_ID`, `MCP_CLIENT_SECRET`) are obsolete and can be removed.
+- **No in-memory token churn**: Access sessions are handled by Cloudflare, so
+  container restarts do not invalidate client logins.
+- **LAN clients bypass the edge**: a trusted LAN client can call the origin
+  port directly (e.g. `http://docker-host:8000`) — by design, subject to host
+  firewalling. Protect the origin port accordingly if the LAN is not trusted.
+- Keep the regular Planka host (`planka.yourdomain.com`) outside this Access
+  app if API-token CLI access from LAN machines/tools must keep working.
 
 ## Tools & Capabilities
 
